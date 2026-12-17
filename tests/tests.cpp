@@ -1,6 +1,8 @@
 #include "internal.hpp"
 #include <openssl/evp.h>
 #include <openssl/rand.h>
+#include <algorithm>
+#include <iterator>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -60,6 +62,27 @@ struct Fixture {
         return detail::parseReply(http,Json::writeString(b,value),op,Product::filther,machine,verifier());
     }
 };
+// A little-endian SMBIOS 2.6+ fictional System Information structure.
+// No real hardware identifier is in the source or fixtures.
+std::vector<unsigned char> firmware(bool secondSystem=false) {
+    std::vector<unsigned char> table={0,4,0,0,0,0}; // type 0, empty strings
+    const std::vector<unsigned char> system={
+        1,24,1,0,0,0,0,0, // type, length, handle, four string indexes
+        0x33,0x22,0x11,0x00,0x55,0x44,0x77,0x66,
+        0x88,0x99,0xaa,0xbb,0xcc,0xdd,0xee,0xff,
+        0,0 // end of string area
+    };
+    table.insert(table.end(),system.begin(),system.end());
+    if(secondSystem)table.insert(table.end(),system.begin(),system.end());
+    const unsigned char end[]={127,4,0xff,0xff,0,0};
+    table.insert(table.end(),std::begin(end),std::end(end));
+    const auto size=table.size();
+    std::vector<unsigned char> raw={0,3,5,0,
+        static_cast<unsigned char>(size),static_cast<unsigned char>(size>>8),
+        static_cast<unsigned char>(size>>16),static_cast<unsigned char>(size>>24)};
+    raw.insert(raw.end(),table.begin(),table.end());
+    return raw;
+}
 struct Temp {
     fs::path path;
     Temp(){
@@ -80,6 +103,84 @@ int main(){
         {"Fingerprint matches v0.8.2 Python simulator",[]{
             auto m=testMachine(Platform::macos,"Desktop API Mac");
             check(detail::sha256("ths-sandbox-machine-v1|"+m.fingerprint)=="830f5ceeae80915d0e2f183a2f3eb7ddf2cd61be54fd3b67f3f13b2551e3b6fa","Fingerprint mismatch");
+        }},
+        {"Native UUID canonicalizes uppercase and lowercase identically",[]{
+            const auto a=detail::canonicalUuid("00112233-4455-6677-8899-AABBCCDDEEFF");
+            const auto b=detail::canonicalUuid("00112233-4455-6677-8899-aabbccddeeff");
+            check(a&&a==b&&*a=="00112233-4455-6677-8899-aabbccddeeff","Normalization mismatch");
+        }},
+        {"Malformed, zero and unavailable UUIDs rejected",[]{
+            for(auto x:{"","00000000-0000-0000-0000-000000000000","FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
+                        "00112233-4455-6677-8899-aabbccddeefg","00112233445566778899aabbccddeeff",
+                        " 00112233-4455-6677-8899-aabbccddeeff"})
+                check(!detail::canonicalUuid(x),"Invalid UUID accepted");
+        }},
+        {"Native fingerprint format and platform domain match fixed vectors",[]{
+            const std::string uuid="00112233-4455-6677-8899-AABBCCDDEEFF";
+            const auto m=detail::nativeFingerprint(Platform::macos,uuid);
+            const auto w=detail::nativeFingerprint(Platform::windows,uuid);
+            check(m&&*m=="e461d805427c21c6d69950d4010704667f2e5e7eb4176c208802879860836231","Mac vector");
+            check(w&&*w=="fe23c66f1327b325de1d282ab178a27cc178f42895f9f6bfd04d31137cec40d1","Windows vector");
+            check(*m!=*w&&*m!=testMachine(Platform::macos,uuid).fingerprint,"Identity namespace collision");
+        }},
+        {"Hardware UUID change changes the native fingerprint",[]{
+            auto m=detail::nativeFingerprint(Platform::macos,"00112233-4455-6677-8899-aabbccddeeff");
+            auto n=detail::nativeFingerprint(Platform::macos,"00112233-4455-6677-8899-aabbccddeefe");
+            check(m&&n&&m!=n,"Hardware change not recognized");
+        }},
+        {"SMBIOS UUID byte order matches documented canonical UUID",[]{
+            auto u=detail::smbiosSystemUuid(firmware());
+            check(u&&*u=="00112233-4455-6677-8899-aabbccddeeff","Wrong SMBIOS byte order");
+            check(detail::nativeFingerprint(Platform::windows,*u)==detail::nativeFingerprint(
+                Platform::windows,"00112233-4455-6677-8899-AABBCCDDEEFF"),"Windows fingerprint mismatch");
+        }},
+        {"SMBIOS parser rejects every truncation and bad declared size",[]{
+            const auto full=firmware();
+            for(std::size_t i=0;i<full.size();++i) {
+                std::vector<unsigned char> shortData(full.begin(),full.begin()+static_cast<std::ptrdiff_t>(i));
+                check(!detail::smbiosSystemUuid(shortData),"Truncated firmware accepted");
+            }
+            auto raw=full;raw[4]++;check(!detail::smbiosSystemUuid(raw),"Declared size mismatch");
+            raw=full;raw[4]--;check(!detail::smbiosSystemUuid(raw),"Declared size too small");
+        }},
+        {"SMBIOS parser rejects duplicate system, pre-2.6 and bad UUIDs",[]{
+            check(!detail::smbiosSystemUuid(firmware(true)),"Duplicate system record");
+            auto raw=firmware();raw[1]=2;raw[2]=5;
+            check(!detail::smbiosSystemUuid(raw),"Ambiguous old SMBIOS accepted");
+            for(auto bad:{0,255}) {
+                raw=firmware();std::fill(raw.begin()+22,raw.begin()+38,static_cast<unsigned char>(bad));
+                check(!detail::smbiosSystemUuid(raw),"Unavailable UUID accepted");
+            }
+        }},
+        {"SMBIOS parser rejects malformed structure lengths and terminators",[]{
+            auto raw=firmware();raw[15]=23;check(!detail::smbiosSystemUuid(raw),"Short system structure");
+            raw=firmware();raw[15]=255;check(!detail::smbiosSystemUuid(raw),"Out-of-bounds structure");
+            raw=firmware();raw[15]=0;check(!detail::smbiosSystemUuid(raw),"Zero structure length");
+            raw=firmware();raw.back()=1;check(!detail::smbiosSystemUuid(raw),"Broken terminator");
+            raw=firmware();raw[40]=126;check(!detail::smbiosSystemUuid(raw),"Missing end marker");
+        }},
+        {"Signed receipt stays bound to hardware fingerprint after label change",[]{
+            Fixture f;
+            auto a=detail::nativeFingerprint(Platform::macos,"00112233-4455-6677-8899-aabbccddeeff");
+            auto b=detail::nativeFingerprint(Platform::macos,"00112233-4455-6677-8899-aabbccddeefe");
+            check(a&&b,"Native fingerprint");
+            f.machine.fingerprint=*a;
+            f.payload["machine_hash"]=detail::sha256("ths-sandbox-machine-v1|"+*a);
+            auto r=f.receipt();f.machine.name="Renamed machine";
+            check(f.verifier().verify(r,Product::filther,f.machine).has_value(),"Label changed entitlement");
+            f.machine.fingerprint=*b;
+            check(!f.verifier().verify(r,Product::filther,f.machine),"Different machine authorized");
+        }},
+        {"Native identity is stable on supported host; otherwise no silent fallback",[]{
+#if defined(__APPLE__) || defined(_WIN32)
+            auto first=nativeMachine("First label"),second=nativeMachine("Second label");
+            check(first&&second&&validMachine(*first)&&validMachine(*second),"Native machine identifier unavailable");
+            check(first->fingerprint==second->fingerprint&&first->platform==second->platform,"Unstable machine identity");
+            check(first->name=="First label"&&second->name=="Second label","Label changed");
+            check(first->fingerprint!=testMachine(first->platform,"First label").fingerprint,"Synthetic identity returned");
+#else
+            check(!nativeMachine("Test"),"Unsupported OS returned native identity");
+#endif
         }},
         {"Known SHA-256 vector",[]{check(detail::sha256("abc")=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","SHA mismatch");}},
         {"Signed no-expiry receipt verifies",[]{Fixture f;auto x=f.verifier().verify(f.receipt(),Product::filther,f.machine);check(x&&x->licenseId==5&&x->activationId==6,"Invalid receipt");}},

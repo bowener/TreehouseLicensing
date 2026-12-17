@@ -135,7 +135,7 @@ Reply SandboxClient::request(Operation op,Product p,const Machine& m,std::string
             !set(CURLOPT_NOSIGNAL,1L)||!set(CURLOPT_CONNECTTIMEOUT_MS,10000L)||
             !set(CURLOPT_TIMEOUT_MS,90000L)||!set(CURLOPT_POST,1L)||
             !set(CURLOPT_POSTFIELDS,body.value.data())||!set(CURLOPT_POSTFIELDSIZE,static_cast<long>(body.value.size()))||
-            !set(CURLOPT_HTTPHEADER,headers.list)||!set(CURLOPT_USERAGENT,"TreehouseLicensing-Sandbox/0.1.0")||
+            !set(CURLOPT_HTTPHEADER,headers.list)||!set(CURLOPT_USERAGENT,"TreehouseLicensing-Sandbox/0.2.0")||
             !set(CURLOPT_WRITEFUNCTION,&receive)||!set(CURLOPT_WRITEDATA,&response))return reply;
         if(!user.empty()&&(!set(CURLOPT_HTTPAUTH,CURLAUTH_BASIC)||!set(CURLOPT_USERNAME,usr.value.c_str())||
             !set(CURLOPT_PASSWORD,pwd.value.c_str())))return reply;

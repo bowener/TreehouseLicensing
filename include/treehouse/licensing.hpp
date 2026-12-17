@@ -28,6 +28,12 @@ struct Machine {
     std::string name;
 };
 
+// Native machine identity: reads the platform's UUID, validates it and
+// returns a namespaced SHA-256 pseudonym. No raw UUID leaves the implementation.
+// Missing/malformed firmware information returns nullopt, never a synthetic fallback.
+// Disk/network adapters, hostname and friendly label do not affect the fingerprint.
+std::optional<Machine> nativeMachine(std::string label = {});
+
 // For the sandbox simulator only. Matches the v0.8.2 Python client exactly.
 Machine testMachine(Platform platform, std::string label);
 bool validMachine(const Machine& machine) noexcept;

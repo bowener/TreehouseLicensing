@@ -1,17 +1,18 @@
-# TreehouseLicensing v0.1.0
+# TreehouseLicensing v0.2.0
 
 Standalone C++17 sandbox licensing client for Treehouse Studios.
 Works with Treehouse Software Manager **v0.8.2** on the DEVELOPMENT site.
 Not a production entitlement engine. Do not distribute with a retail plug-in.
 
-## First milestone
+## Native identity milestone
 
 - C++ static library, CMake target `Treehouse::Licensing`.
 - Native HTTPS client for activate, validate, deactivate (no automatic retries).
 - Offline Ed25519 verifier compatible with the PHP v0.8.1/v0.8.2 signed receipt.
 - Receipt-only local persistence, verified before write and again before use.
 - Standalone console executable; no changes to Filther, Granmaster or Crammit.
-- Synthetic test fingerprint identical to the existing Python simulator.
+- Native hardware identity on macOS and Windows; explicit synthetic test mode
+  remains identical to the existing Python simulator.
 - No licence key or Basic Auth password is persisted by the library/CLI.
 - Sandbox public key independently pinned from development administrator output,
   checked against the prior receipt's key ID. Never use a response-supplied key.
@@ -41,7 +42,7 @@ ctest --test-dir build --output-on-failure
 ./build/ths-licensing-tests
 ```
 
-Expected: 27/27 tests on macOS and Linux. Native Apple Silicon build is fine;
+Expected: 37/37 tests on macOS and Linux. Native Apple Silicon build is fine;
 do not attempt universal binaries until all dependency architectures are
 available. The unit tests require no internet, WordPress, PayPal, API access,
 licence key, or development password.
@@ -60,9 +61,31 @@ ctest --test-dir build -C Release --output-on-failure
 .\build\Release\ths-licensing-cli.exe
 ```
 
-Expected: 26/26 (POSIX permission/symlink test excluded).
+Expected: 36/36 (POSIX permission/symlink test excluded).
 Windows implementation relies on the local user's profile ACLs; Windows
 build, runtime behavior and installer dependency packaging still need testing.
+
+## Native machine identity
+
+The new `nativeMachine(label)` API returns an optional Machine. macOS reads
+IOPlatformUUID from IOKit; Windows reads the SMBIOS 2.6+ system UUID via
+GetSystemFirmwareTable. The raw UUID is not sent to the server or stored on
+disk. It is canonicalized to lower-case hyphenated form and hashed using
+SHA-256 over the exact UTF-8 string
+`ths-native-machine-v1|<macos or windows>|<canonical UUID>`.
+The existing sandbox server hashes this fingerprint again as before. No server
+update is required. Do not change this domain or canonicalization without an
+identity migration plan.
+
+The machine name is purely descriptive, not part of the fingerprint. No disk
+serial number, MAC address, or hostname is included. Missing, malformed,
+all-zero or all-FF UUIDs fail closed; no synthetic fallback is selected.
+Linux supports the parser/cryptography tests only. The native identifier is
+not hardware attestation: firmware changes, hardware replacement, VM cloning
+or spoofing can change or duplicate it. We have not verified all hardware
+configurations or OS-reinstallation scenarios. Synthetic receipts from v0.1.0
+still work only in explicit synthetic mode; they are not automatically
+migrated to native mode. Release old synthetic test slots when no longer needed.
 
 ## Live sandbox native-client test
 
@@ -71,9 +94,10 @@ Only after the automated tests pass on your Mac:
 1. In development WordPress, enable Desktop API for existing order 7.
    Keep real fulfillment and automatic sandbox checkout off.
 2. Run `./build/ths-licensing-cli`.
-3. Press Return for Filther, Return for label Desktop API Mac, Return for
-   generated fingerprint (if you used the same defaults with the Python client).
-   Current local status should say no valid sandbox receipt.
+3. Press Return for Filther, Return for native mode, and Return for the
+   generic machine name. Record the displayed fingerprint locally for the
+   stability test. Current local status should say no valid sandbox receipt.
+   Explicit synthetic mode (s) remains available to test older receipts.
 4. Choose **a** to activate. Enter the saved current THS-SBX licence key in
    hidden input; enter the DEVELOPMENT HTTP Basic Auth username/password
    when prompted, not WordPress or PayPal credentials. Expected network
@@ -82,6 +106,9 @@ Only after the automated tests pass on your Mac:
 5. Choose **o** to check the receipt without contacting the server. Quit
    with q. Restart the executable and accept the same defaults. It should
    show OFFLINE VERIFIED immediately, before asking for credentials.
+   Restart again with a different machine name; the fingerprint and existing
+   offline authorization should remain the same. If you activate this same
+   native machine again, it must not consume another slot.
    For an explicit offline test, disconnect Wi-Fi after activation and
    restart/choose o; no network or clock check is needed. Reconnect for d.
 6. After reconnecting, choose **d**, confirm yes and enter the credentials
@@ -113,8 +140,10 @@ directory must be dedicated to this library and absolute.
 #include "treehouse/licensing.hpp"
 using namespace treehouse::licensing;
 
-auto machine = testMachine(Platform::macos, "Desktop API Mac");
-LicensingSession session(Product::filther, machine,
+auto machine = nativeMachine();
+// Handle unavailable identity without granting access.
+if (!machine) return; // from a void test/worker function
+LicensingSession session(Product::filther, *machine,
                          ReceiptStore(ReceiptStore::defaultDirectory()));
 auto sandboxAuthorization = session.offlineStatus(); // local disk + crypto only
 // On an explicit user action on a background worker:
@@ -128,7 +157,7 @@ All operations including offlineStatus perform allocations and possibly disk
 I/O; none is real-time safe. Publish only a precomputed authorization flag
 to the audio thread. Do not block the audio thread waiting for networking.
 Serialize operations for one machine/product in the host; concurrent
-processes changing the same slot and local file are not coordinated by v0.1.0.
+processes changing the same slot and local file are not coordinated by v0.2.0.
 
 This build hard-codes the development endpoint and public key.
 The protocol requires canonical padded standard Base64, signs the exact
@@ -143,10 +172,10 @@ or URLs; the CLI retains entered credentials only during its process lifetime
 
 ## Remaining work before shipping
 
-This is a sandbox prototype, not a production licensing system. The synthetic
-fingerprint is intentional for exact compatibility testing and does not
-identify or authenticate actual hardware. Next: native machine identity and
-change/reinstall policy, UI/workers for licensing, production endpoint/key
+This is a sandbox prototype, not a production licensing system. Native machine identity is now implemented. The synthetic
+fingerprint is limited to explicit compatibility testing. Next: actual macOS
+and Windows verification, change/reinstall policy, UI/workers for licensing,
+production endpoint/key
 provisioning and independent security review, platform-specific secure
 storage as needed, code signing and dependency packaging. Perpetual offline
 authorization cannot be instantly revoked, and no local-only licensing
@@ -159,10 +188,10 @@ when distributing binaries.
 ## What was verified for this archive
 
 Direct Linux C++17 build with OpenSSL 3, libcurl 8 and JsonCpp 1.9.6:
-27/27 unit tests pass with normal compiler warnings enabled and with
-AddressSanitizer/UndefinedBehaviorSanitizer (leak detection disabled).
-CLI offline smoke test passed. The actual earlier server-issued Filther
-sandbox receipt verified successfully under the pinned key and matching
-simulated fingerprint; no real receipt is included in the archive.
-CMake itself was unavailable in the build environment, so the CMake build,
-macOS/Windows compilation and native live HTTPS exchange remain to be tested.
+37/37 unit tests pass with normal compiler warnings enabled. CLI smoke
+tests verify explicit synthetic mode and fail-closed unsupported native mode.
+The previous v0.1.0 was built and tested on the development Mac, including
+live HTTPS sandbox activation, offline verification after restart and slot
+release. No actual receipt or credentials are included here. CMake itself
+was unavailable in this build environment, so this update still needs its
+macOS CMake build, live native-identity test and Windows testing.

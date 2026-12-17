@@ -1,9 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
-project(TreehouseLicensing VERSION 0.1.0 LANGUAGES CXX)
+project(TreehouseLicensing VERSION 0.2.0 LANGUAGES CXX)
 
 # Separate repository, no VST/AU/AAX or WordPress dependencies.
 find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
 find_package(CURL 7.85 REQUIRED)
+# Homebrew may install a package config with no version metadata. Enforce
+# the actual header version at compile time instead (src/internal.hpp).
 find_package(jsoncpp CONFIG REQUIRED)
 if(TARGET JsonCpp::JsonCpp)
     set(THS_JSON JsonCpp::JsonCpp)
@@ -16,14 +18,18 @@ else()
 endif()
 
 add_library(TreehouseLicensing STATIC
-    src/receipt.cpp src/client.cpp src/store.cpp)
+    src/receipt.cpp src/client.cpp src/store.cpp src/machine.cpp)
 add_library(Treehouse::Licensing ALIAS TreehouseLicensing)
 target_compile_features(TreehouseLicensing PUBLIC cxx_std_17)
 set_target_properties(TreehouseLicensing PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
 target_include_directories(TreehouseLicensing PUBLIC include)
 target_link_libraries(TreehouseLicensing PRIVATE OpenSSL::Crypto CURL::libcurl ${THS_JSON})
 if(WIN32)
-    target_link_libraries(TreehouseLicensing PRIVATE shell32 ole32)
+    target_link_libraries(TreehouseLicensing PRIVATE shell32 ole32 uuid)
+elseif(APPLE)
+    find_library(THS_IOKIT IOKit REQUIRED)
+    find_library(THS_COREFOUNDATION CoreFoundation REQUIRED)
+    target_link_libraries(TreehouseLicensing PRIVATE ${THS_IOKIT} ${THS_COREFOUNDATION})
 endif()
 if(MSVC)
     target_compile_options(TreehouseLicensing PRIVATE /W4 /permissive-)

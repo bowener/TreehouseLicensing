@@ -43,22 +43,38 @@ Product product(std::string value) {
 }
 int main() {
     try {
-        std::cout<<"TreehouseLicensing v0.1.0 — DEVELOPMENT / SANDBOX ONLY\n"
+        std::cout<<"TreehouseLicensing v0.2.0 — DEVELOPMENT / SANDBOX ONLY\n"
                    "No real software entitlement. No production endpoints.\n";
         auto p=product(prompt("Product [filther]: "));
+        auto mode=prompt("Machine mode [native] (s = synthetic test): ");
+        const bool synthetic=mode=="s";
+        if(!synthetic&&!mode.empty()&&mode!="native"&&mode!="n")
+            throw std::runtime_error("Unknown machine mode.");
+        Machine machine{};
+        if(synthetic) {
 #ifdef _WIN32
-        auto platform=Platform::windows;
+            auto platform=Platform::windows;
 #else
-        auto platform=Platform::macos;
+            auto platform=Platform::macos;
 #endif
-        auto label=prompt("Synthetic machine label [Desktop API Mac]: ");
-        if(label.empty())label="Desktop API Mac";
-        auto machine=testMachine(platform,label);
-        auto overrideFp=prompt("Existing test fingerprint (or Return): ");
-        if(!overrideFp.empty())machine.fingerprint=overrideFp;
+            auto label=prompt("Synthetic machine label [Desktop API Mac]: ");
+            if(label.empty())label="Desktop API Mac";
+            machine=testMachine(platform,label);
+            auto overrideFp=prompt("Existing test fingerprint (or Return): ");
+            if(!overrideFp.empty())machine.fingerprint=overrideFp;
+        } else {
+            auto label=prompt("Machine name (Return for generic name): ");
+            auto real=nativeMachine(label);
+            if(!real) {
+                std::cerr<<"Native machine identity unavailable. No request was sent. "
+                            "Synthetic tests require explicit mode s.\n";
+                return 1;
+            }
+            machine=std::move(*real);
+        }
         ReceiptStore store(ReceiptStore::defaultDirectory());
         LicensingSession session(p,machine,store);
-        std::cout<<"Test fingerprint: "<<machine.fingerprint<<"\n"
+        std::cout<<(synthetic?"Synthetic":"Native")<<" fingerprint: "<<machine.fingerprint<<"\n"
                  <<"Sandbox key ID: "<<ReceiptVerifier().keyId()<<"\n";
         auto offline=[&] {
             auto info=session.offlineStatus();
