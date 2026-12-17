@@ -1,0 +1,148 @@
+#include "internal.hpp"
+#include <curl/curl.h>
+#include <openssl/crypto.h>
+#include <climits>
+#include <memory>
+
+namespace treehouse::licensing {
+std::string_view code(Status s) noexcept {
+    switch(s) {
+        case Status::active:return "active";
+        case Status::released:return "released";
+        case Status::notActivated:return "not_activated";
+        case Status::invalidInput:return "invalid_input";
+        case Status::invalidLicense:return "invalid_license";
+        case Status::slotsFull:return "slots_full";
+        case Status::platformMismatch:return "platform_mismatch";
+        case Status::unavailable:return "unavailable";
+        case Status::rateLimited:return "rate_limited";
+        case Status::unauthorized:return "unauthorized";
+        case Status::unconfirmed:return "unconfirmed";
+        case Status::invalidResponse:return "invalid_response";
+    }
+    return "unconfirmed";
+}
+namespace detail {
+std::optional<std::string> makeBody(Operation op,Product p,const Machine& m,std::string_view key) {
+    if(!compatible(p,m.platform)||!validMachine(m)||key.substr(0,8)!="THS-SBX-"||
+        !hex64(key.substr(8)))return std::nullopt;
+    if(op!=Operation::activate&&op!=Operation::validate&&op!=Operation::deactivate)return std::nullopt;
+    Json::Value obj(Json::objectValue);
+    obj["license_key"]=std::string(key);
+    obj["product"]=std::string(code(p));
+    obj["fingerprint"]=m.fingerprint;
+    obj["platform"]=std::string(code(m.platform));
+    if(op==Operation::activate)obj["machine_name"]=m.name;
+    Json::StreamWriterBuilder builder;
+    builder["indentation"]="";
+    auto body=Json::writeString(builder,obj);
+    return body.size()<=4096?std::optional<std::string>(std::move(body)):std::nullopt;
+}
+Reply parseReply(long http,std::string_view body,Operation op,Product p,const Machine& m,const ReceiptVerifier& v) {
+    Reply r;
+    r.httpStatus=http;
+    if(http==401){r.status=Status::unauthorized;return r;}
+    if(http==429){r.status=Status::rateLimited;return r;}
+    if(http==503){r.status=Status::unconfirmed;return r;}
+    auto o=parseObject(body,16384);
+    if(http!=200) {
+        r.status=Status::unconfirmed;
+        if(http==403) {
+            r.status=o&&stringEquals(*o,"status","invalid_license")?Status::invalidLicense:Status::unavailable;
+        } else if(http==400) r.status=Status::invalidInput;
+        else if(http==409&&o) {
+            if(stringEquals(*o,"status","slots_full"))r.status=Status::slotsFull;
+            else if(stringEquals(*o,"status","platform_mismatch"))r.status=Status::platformMismatch;
+        }
+        return r;
+    }
+    r.status=Status::invalidResponse;
+    if(!o)return r;
+    const auto& obj=*o;
+    auto integer=[&](const char* f){return (obj[f].type()==Json::intValue||obj[f].type()==Json::uintValue)&&obj[f].isInt();};
+    if(!obj["sandbox"].isBool()||!obj["sandbox"].asBool()||
+        !stringEquals(obj,"operation",code(op))||!stringEquals(obj,"product",code(p))||
+        !obj["status"].isString()||!integer("active_slots")||!integer("activation_limit"))return r;
+    int count=obj["active_slots"].asInt(),limit=obj["activation_limit"].asInt();
+    if(count<0||limit<1||limit>65535||count>limit)return r;
+    const auto s=obj["status"].asString();
+    if(op==Operation::activate) {
+        if(s!="active"||count<1||!obj["offline_receipt"].isString())return r;
+        const auto receipt=obj["offline_receipt"].asString();
+        if(!v.verify(receipt,p,m))return r;
+        r.receipt=receipt;
+        r.status=Status::active;
+    } else {
+        if(obj.isMember("offline_receipt"))return r;
+        if(s=="active"&&op==Operation::validate&&count>0)r.status=Status::active;
+        else if(s=="released")r.status=Status::released;
+        else if(s=="not_activated")r.status=Status::notActivated;
+        else return r;
+    }
+    r.activeSlots=count; r.activationLimit=limit;
+    return r;
+}
+}
+namespace {
+struct CleanString {
+    std::string value;
+    ~CleanString(){if(!value.empty())OPENSSL_cleanse(value.data(),value.size());}
+};
+struct Headers {
+    curl_slist* list=nullptr;
+    ~Headers(){curl_slist_free_all(list);}
+    bool add(const char* v){auto* next=curl_slist_append(list,v);if(!next)return false;list=next;return true;}
+};
+std::size_t receive(char* data,std::size_t size,std::size_t nmemb,void* context) noexcept {
+    try {
+        auto& body=*static_cast<std::string*>(context);
+        if(size&&nmemb>16384/size)return 0;
+        auto n=size*nmemb;
+        if(n>16384-body.size())return 0;
+        body.append(data,n);return n;
+    }catch(...){return 0;}
+}
+bool validCredential(std::string_view s,bool username) {
+    if(s.size()>1024)return false;
+    for(unsigned char c:s)if(c<0x20||c==0x7f||(username&&c==':'))return false;
+    return true;
+}
+}
+Reply SandboxClient::request(Operation op,Product p,const Machine& m,std::string_view license,
+                             std::string_view user,std::string_view password) const {
+    Reply reply;
+    try {
+        auto input=detail::makeBody(op,p,m,license);
+        if(!input||!validCredential(user,true)||!validCredential(password,false)||
+            (user.empty()&&!password.empty())) {reply.status=Status::invalidInput;return reply;}
+        CleanString body{std::move(*input)};
+        // libcurl process-global initialization is intentionally retained for process lifetime.
+        static const CURLcode initialized=curl_global_init(CURL_GLOBAL_DEFAULT);
+        if(initialized!=CURLE_OK)return reply;
+        Headers headers;
+        if(!headers.add("Content-Type: application/json")||!headers.add("Accept: application/json")||
+            !headers.add("Cache-Control: no-store")||!headers.add("Expect:"))return reply;
+        const auto url=std::string("https://the-treehouse-studio.com/dev/?rest_route=/ths-sandbox/v1/")+std::string(code(op));
+        std::string response;
+        CleanString usr{std::string(user)},pwd{std::string(password)};
+        std::unique_ptr<CURL,decltype(&curl_easy_cleanup)> curl(curl_easy_init(),curl_easy_cleanup);
+        if(!curl)return reply;
+        auto set=[&](CURLoption opt,auto value){return curl_easy_setopt(curl.get(),opt,value)==CURLE_OK;};
+        if(!set(CURLOPT_URL,url.c_str())||!set(CURLOPT_PROTOCOLS_STR,"https")||
+            !set(CURLOPT_FOLLOWLOCATION,0L)||!set(CURLOPT_PROXY,"")||!set(CURLOPT_NETRC,CURL_NETRC_IGNORED)||
+            !set(CURLOPT_SSL_VERIFYPEER,1L)||!set(CURLOPT_SSL_VERIFYHOST,2L)||
+            !set(CURLOPT_SSLVERSION,CURL_SSLVERSION_TLSv1_2)||
+            !set(CURLOPT_NOSIGNAL,1L)||!set(CURLOPT_CONNECTTIMEOUT_MS,10000L)||
+            !set(CURLOPT_TIMEOUT_MS,90000L)||!set(CURLOPT_POST,1L)||
+            !set(CURLOPT_POSTFIELDS,body.value.data())||!set(CURLOPT_POSTFIELDSIZE,static_cast<long>(body.value.size()))||
+            !set(CURLOPT_HTTPHEADER,headers.list)||!set(CURLOPT_USERAGENT,"TreehouseLicensing-Sandbox/0.1.0")||
+            !set(CURLOPT_WRITEFUNCTION,&receive)||!set(CURLOPT_WRITEDATA,&response))return reply;
+        if(!user.empty()&&(!set(CURLOPT_HTTPAUTH,CURLAUTH_BASIC)||!set(CURLOPT_USERNAME,usr.value.c_str())||
+            !set(CURLOPT_PASSWORD,pwd.value.c_str())))return reply;
+        if(curl_easy_perform(curl.get())!=CURLE_OK)return reply; // no retries, no raw error/body logging
+        long http=0;
+        if(curl_easy_getinfo(curl.get(),CURLINFO_RESPONSE_CODE,&http)!=CURLE_OK)return reply;
+        return detail::parseReply(http,response,op,p,m,ReceiptVerifier());
+    } catch(...){return reply;}
+}
+}
