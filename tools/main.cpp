@@ -43,7 +43,7 @@ Product product(std::string value) {
 }
 int main() {
     try {
-        std::cout<<"TreehouseLicensing v0.2.0 — DEVELOPMENT / SANDBOX ONLY\n"
+        std::cout<<"TreehouseLicensing v0.2.1 — DEVELOPMENT / SANDBOX ONLY\n"
                    "No real software entitlement. No production endpoints.\n";
         auto p=product(prompt("Product [filther]: "));
         auto mode=prompt("Machine mode [native] (s = synthetic test): ");

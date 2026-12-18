@@ -19,6 +19,7 @@ std::string_view code(Status s) noexcept {
         case Status::unauthorized:return "unauthorized";
         case Status::unconfirmed:return "unconfirmed";
         case Status::invalidResponse:return "invalid_response";
+        case Status::cancelled:return "cancelled";
     }
     return "unconfirmed";
 }
@@ -102,6 +103,48 @@ std::size_t receive(char* data,std::size_t size,std::size_t nmemb,void* context)
         body.append(data,n);return n;
     }catch(...){return 0;}
 }
+bool cancelled(const RequestOptions& options) noexcept {
+    return options.cancel && options.cancel->load(std::memory_order_relaxed);
+}
+bool validOptions(const RequestOptions& options) noexcept {
+    return options.connectTimeoutMs > 0 && options.connectTimeoutMs <= 10000 &&
+        options.totalTimeoutMs > 0 && options.totalTimeoutMs <= 90000 &&
+        options.connectTimeoutMs <= options.totalTimeoutMs;
+}
+
+enum class Transfer { completed, failed, cancelled };
+// A single easy handle in a multi handle, owned exclusively by the worker.
+// Poll with a short wait, even while the server is not sending any bytes.
+Transfer performCancellable(CURL* easy, const RequestOptions& options) noexcept {
+    if(cancelled(options)) return Transfer::cancelled;
+    const auto* info = curl_version_info(CURLVERSION_NOW);
+    // A blocking resolver could defeat cancellation/timeouts with NOSIGNAL.
+    if(!info || !(info->features & CURL_VERSION_ASYNCHDNS)) return Transfer::failed;
+    std::unique_ptr<CURLM, decltype(&curl_multi_cleanup)> multi(curl_multi_init(), curl_multi_cleanup);
+    if(!multi || curl_multi_add_handle(multi.get(), easy) != CURLM_OK) return Transfer::failed;
+    Transfer result = Transfer::failed;
+    for(;;) {
+        if(cancelled(options)) { result = Transfer::cancelled; break; }
+        int running = 0;
+        if(curl_multi_perform(multi.get(), &running) != CURLM_OK) break;
+        // If the transfer finished, consume that result rather than suggesting
+        // that an already confirmed server response was cancelled.
+        int pending = 0;
+        bool done = false;
+        while(auto* msg = curl_multi_info_read(multi.get(), &pending)) {
+            if(msg->msg == CURLMSG_DONE && msg->easy_handle == easy) {
+                done = true;
+                if(msg->data.result == CURLE_OK) result = Transfer::completed;
+                break;
+            }
+        }
+        if(done || !running) break;
+        if(cancelled(options)) { result = Transfer::cancelled; break; }
+        if(curl_multi_poll(multi.get(), nullptr, 0, 100, nullptr) != CURLM_OK) break;
+    }
+    curl_multi_remove_handle(multi.get(), easy);
+    return result;
+}
 bool validCredential(std::string_view s,bool username) {
     if(s.size()>1024)return false;
     for(unsigned char c:s)if(c<0x20||c==0x7f||(username&&c==':'))return false;
@@ -109,9 +152,12 @@ bool validCredential(std::string_view s,bool username) {
 }
 }
 Reply SandboxClient::request(Operation op,Product p,const Machine& m,std::string_view license,
-                             std::string_view user,std::string_view password) const {
+                             std::string_view user,std::string_view password,
+                             const RequestOptions& options) const {
     Reply reply;
     try {
+        if(!validOptions(options)) {reply.status=Status::invalidInput;return reply;}
+        if(cancelled(options)) {reply.status=Status::cancelled;return reply;}
         auto input=detail::makeBody(op,p,m,license);
         if(!input||!validCredential(user,true)||!validCredential(password,false)||
             (user.empty()&&!password.empty())) {reply.status=Status::invalidInput;return reply;}
@@ -132,14 +178,19 @@ Reply SandboxClient::request(Operation op,Product p,const Machine& m,std::string
             !set(CURLOPT_FOLLOWLOCATION,0L)||!set(CURLOPT_PROXY,"")||!set(CURLOPT_NETRC,CURL_NETRC_IGNORED)||
             !set(CURLOPT_SSL_VERIFYPEER,1L)||!set(CURLOPT_SSL_VERIFYHOST,2L)||
             !set(CURLOPT_SSLVERSION,CURL_SSLVERSION_TLSv1_2)||
-            !set(CURLOPT_NOSIGNAL,1L)||!set(CURLOPT_CONNECTTIMEOUT_MS,10000L)||
-            !set(CURLOPT_TIMEOUT_MS,90000L)||!set(CURLOPT_POST,1L)||
+            !set(CURLOPT_NOSIGNAL,1L)||!set(CURLOPT_CONNECTTIMEOUT_MS,options.connectTimeoutMs)||
+            !set(CURLOPT_TIMEOUT_MS,options.totalTimeoutMs)||!set(CURLOPT_POST,1L)||
             !set(CURLOPT_POSTFIELDS,body.value.data())||!set(CURLOPT_POSTFIELDSIZE,static_cast<long>(body.value.size()))||
-            !set(CURLOPT_HTTPHEADER,headers.list)||!set(CURLOPT_USERAGENT,"TreehouseLicensing-Sandbox/0.2.0")||
+            !set(CURLOPT_HTTPHEADER,headers.list)||!set(CURLOPT_USERAGENT,"TreehouseLicensing-Sandbox/0.2.1")||
             !set(CURLOPT_WRITEFUNCTION,&receive)||!set(CURLOPT_WRITEDATA,&response))return reply;
         if(!user.empty()&&(!set(CURLOPT_HTTPAUTH,CURLAUTH_BASIC)||!set(CURLOPT_USERNAME,usr.value.c_str())||
             !set(CURLOPT_PASSWORD,pwd.value.c_str())))return reply;
-        if(curl_easy_perform(curl.get())!=CURLE_OK)return reply; // no retries, no raw error/body logging
+        // No retries, no raw error/body logging.
+        if(options.cancel) {
+            auto transfer=performCancellable(curl.get(),options);
+            if(transfer==Transfer::cancelled) {reply.status=Status::cancelled;return reply;}
+            if(transfer!=Transfer::completed)return reply;
+        } else if(curl_easy_perform(curl.get())!=CURLE_OK)return reply;
         long http=0;
         if(curl_easy_getinfo(curl.get(),CURLINFO_RESPONSE_CODE,&http)!=CURLE_OK)return reply;
         return detail::parseReply(http,response,op,p,m,ReceiptVerifier());

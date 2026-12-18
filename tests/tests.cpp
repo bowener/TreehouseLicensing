@@ -201,6 +201,34 @@ int main(){
         {"Unexpected receipt on read-only response rejected",[]{Fixture f;auto o=f.response(Operation::validate);o["offline_receipt"]=f.receipt();check(f.parse(Operation::validate,o).status==Status::invalidResponse,"Unexpected receipt");}},
         {"Errors never return usable receipt",[]{Fixture f;auto o=f.response(Operation::activate);check(f.parse(Operation::activate,o,503).status==Status::unconfirmed,"Unconfirmed");check(f.parse(Operation::activate,o,429).status==Status::rateLimited,"Rate limit");o["status"]="slots_full";auto a=f.parse(Operation::activate,o,409);check(a.status==Status::slotsFull&&a.receipt.empty(),"Slots full");}},
         {"Input validation and scoped JSON request",[]{Fixture f;auto key="THS-SBX-"+std::string(64,'a');auto body=detail::makeBody(Operation::activate,Product::filther,f.machine,key);check(body.has_value(),"Request");auto obj=detail::parseObject(*body,4096);check(obj&&obj->size()==5&&(*obj)["machine_name"].isString(),"Activate shape");body=detail::makeBody(Operation::validate,Product::filther,f.machine,key);obj=detail::parseObject(*body,4096);check(obj&&obj->size()==4&&!obj->isMember("machine_name"),"Validate shape");check(!detail::makeBody(Operation::activate,Product::crammitWindows,f.machine,key),"Platform mismatch");check(!detail::makeBody(Operation::activate,Product::filther,f.machine,"bad"),"Bad key");}},
+        {"Pre-cancelled operations never touch local receipt",[]{
+            Fixture f;Temp t;ReceiptStore s(t.path/"receipts");auto receipt=f.receipt();
+            check(s.save(Product::filther,f.machine,receipt,f.verifier()),"Save fixture");
+            std::atomic_bool cancel{true};
+            LicensingSession session(Product::filther,f.machine,s);
+            auto key="THS-SBX-"+std::string(64,'a');
+            for(auto op:{Operation::activate,Operation::validate,Operation::deactivate}) {
+                auto result=session.perform(op,key,"","",RequestOptions{&cancel,5000,15000});
+                check(result.reply.status==Status::cancelled&&result.reply.httpStatus==0&&
+                    result.reply.receipt.empty()&&!result.localStateUpdated,"Cancellation must be unconfirmed");
+                check(s.load(Product::filther,f.machine)==receipt,"Cancelled operation changed receipt");
+            }
+        }},
+        {"Invalid timeout options never start a request",[]{
+            auto m=testMachine(Platform::macos,"Timeout test");
+            auto key="THS-SBX-"+std::string(64,'a');
+            for(auto options:{RequestOptions{nullptr,0,15000},RequestOptions{nullptr,-1,1000},
+                 RequestOptions{nullptr,10001,15000},RequestOptions{nullptr,5000,90001},
+                 RequestOptions{nullptr,5000,4000},RequestOptions{nullptr,1,0}}) {
+                auto r=SandboxClient().request(Operation::activate,Product::filther,m,key,"","",options);
+                check(r.status==Status::invalidInput&&r.httpStatus==0&&r.receipt.empty(),"Invalid timeout accepted");
+            }
+        }},
+        {"Server cannot report client-only cancellation",[]{
+            Fixture f;auto o=f.response(Operation::activate);o["status"]="cancelled";
+            check(f.parse(Operation::activate,o).status==Status::invalidResponse,"Accepted server cancellation");
+            check(code(Status::cancelled)=="cancelled","Missing cancellation status");
+        }},
         {"Local receipt persists across store instances",[]{Fixture f;Temp t;ReceiptStore s(t.path/"receipts");auto receipt=f.receipt();check(!s.load(Product::filther,f.machine),"Unexpected receipt");check(s.save(Product::filther,f.machine,receipt,f.verifier()),"Save failed");ReceiptStore second(t.path/"receipts");auto raw=second.load(Product::filther,f.machine);check(raw&&*raw==receipt&&f.verifier().verify(*raw,Product::filther,f.machine),"Reload failed");}},
         {"Invalid receipt never overwrites saved receipt",[]{Fixture f;Temp t;ReceiptStore s(t.path/"receipts");auto receipt=f.receipt();check(s.save(Product::filther,f.machine,receipt,f.verifier()),"Save");check(!s.save(Product::filther,f.machine,receipt+"bad",f.verifier()),"Saved tamper");check(s.load(Product::filther,f.machine)==receipt,"Original lost");}},
         {"Removal is idempotent and offline signature remains inherently valid",[]{Fixture f;Temp t;ReceiptStore s(t.path/"receipts");auto receipt=f.receipt();check(s.save(Product::filther,f.machine,receipt,f.verifier()),"Save");check(s.remove(Product::filther,f.machine)&&s.remove(Product::filther,f.machine)&&!s.load(Product::filther,f.machine),"Remove");check(f.verifier().verify(receipt,Product::filther,f.machine).has_value(),"Perpetual receipt lost");}},

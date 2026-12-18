@@ -166,9 +166,10 @@ std::optional<ReceiptInfo> LicensingSession::offlineStatus() const {
     auto raw=store_.load(product_,machine_);
     return raw?verifier_.verify(*raw,product_,machine_):std::nullopt;
 }
-Outcome LicensingSession::perform(Operation op,std::string_view license,std::string_view user,std::string_view password) const {
+Outcome LicensingSession::perform(Operation op,std::string_view license,std::string_view user,
+                                  std::string_view password,const RequestOptions& options) const {
     Outcome result;
-    result.reply=client_.request(op,product_,machine_,license,user,password);
+    result.reply=client_.request(op,product_,machine_,license,user,password,options);
     if(op==Operation::activate&&result.reply.status==Status::active) {
         result.localStateUpdated=store_.save(product_,machine_,result.reply.receipt,verifier_);
     } else if(op==Operation::deactivate&&(result.reply.status==Status::released||result.reply.status==Status::notActivated)) {

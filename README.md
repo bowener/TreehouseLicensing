@@ -1,8 +1,42 @@
-# TreehouseLicensing v0.2.0
+# TreehouseLicensing v0.2.1
 
 Standalone C++17 sandbox licensing client for Treehouse Studios.
 Works with Treehouse Software Manager **v0.8.2** on the DEVELOPMENT site.
 Not a production entitlement engine. Do not distribute with a retail plug-in.
+
+## v0.2.1: worker cancellation
+
+No server protocol, receipt format, machine identity, storage path or existing
+CLI workflow changes. The new trailing optional `RequestOptions` parameter
+on `SandboxClient::request` and `LicensingSession::perform` defaults to the
+previous 10-second connect and 90-second total timeouts. Rebuild all callers
+against the new static library (source compatible, not binary compatible).
+
+For GUI workers, supply an atomic cancellation flag and shorter timeouts:
+
+```cpp
+// Owned by the worker controller; initialize before starting the worker.
+std::atomic_bool cancel{false};
+// Run on the worker; key and credentials must remain alive for the call.
+auto outcome = session.perform(Operation::activate, key, devUser, devPassword,
+                              RequestOptions{&cancel, 5000, 15000});
+// On shutdown, the owner sets cancel.store(true), then joins the worker.
+// The flag and session must remain alive until the worker has returned.
+```
+
+Cancellable transfers require libcurl with async DNS support. The network
+worker checks cancellation between multi-handle polls (at most 100 ms
+poll waits). Connection/overall timeouts are positive milliseconds capped at
+10,000/90,000 respectively; connect must not exceed overall timeout.
+Cancellation is best effort: DNS/TLS/library cleanup or local disk I/O may
+still delay return. Do not join on the audio thread or detach a worker that
+can execute code from an unloaded plug-in. A cancelled/unconfirmed response
+does not prove that the server did not commit the operation. No automatic
+retry; a subsequent explicit activation on the same machine is idempotent.
+If a complete response arrives before cancellation is observed, it is processed
+normally. Existing local receipts remain unchanged for cancelled/unconfirmed
+operations, while confirmed success retains normal receipt save/release behavior.
+Serialize operations for the same product/machine across plug-in instances.
 
 ## Native identity milestone
 
@@ -42,7 +76,7 @@ ctest --test-dir build --output-on-failure
 ./build/ths-licensing-tests
 ```
 
-Expected: 37/37 tests on macOS and Linux. Native Apple Silicon build is fine;
+Expected: 40/40 tests on macOS and Linux. Native Apple Silicon build is fine;
 do not attempt universal binaries until all dependency architectures are
 available. The unit tests require no internet, WordPress, PayPal, API access,
 licence key, or development password.
@@ -61,7 +95,7 @@ ctest --test-dir build -C Release --output-on-failure
 .\build\Release\ths-licensing-cli.exe
 ```
 
-Expected: 36/36 (POSIX permission/symlink test excluded).
+Expected: 39/39 (POSIX permission/symlink test excluded).
 Windows implementation relies on the local user's profile ACLs; Windows
 build, runtime behavior and installer dependency packaging still need testing.
 
@@ -157,7 +191,7 @@ All operations including offlineStatus perform allocations and possibly disk
 I/O; none is real-time safe. Publish only a precomputed authorization flag
 to the audio thread. Do not block the audio thread waiting for networking.
 Serialize operations for one machine/product in the host; concurrent
-processes changing the same slot and local file are not coordinated by v0.2.0.
+processes changing the same slot and local file are not coordinated by this release.
 
 This build hard-codes the development endpoint and public key.
 The protocol requires canonical padded standard Base64, signs the exact
@@ -188,10 +222,12 @@ when distributing binaries.
 ## What was verified for this archive
 
 Direct Linux C++17 build with OpenSSL 3, libcurl 8 and JsonCpp 1.9.6:
-37/37 unit tests pass with normal compiler warnings enabled. CLI smoke
-tests verify explicit synthetic mode and fail-closed unsupported native mode.
-The previous v0.1.0 was built and tested on the development Mac, including
-live HTTPS sandbox activation, offline verification after restart and slot
-release. No actual receipt or credentials are included here. CMake itself
-was unavailable in this build environment, so this update still needs its
-macOS CMake build, live native-identity test and Windows testing.
+40/40 unit tests pass with normal compiler warnings enabled. A separate
+loopback-only harness exercised the same multi-transfer helper: a completed
+transfer returned normally, and a deliberately stalled transfer was cancelled
+after approximately 300 ms. The three added unit tests cover pre-cancellation
+and preserving an existing receipt, invalid timeouts, and rejection of a
+server-supplied cancellation status. No live sandbox request was sent for
+v0.2.1; the v0.2.0 live macOS activation/deactivation workflow was previously
+verified. CMake build and live GUI teardown on macOS, and Windows build/runtime
+testing, remain to be done. No real credentials or receipts are included.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -65,9 +66,19 @@ private:
 enum class Status {
     active, released, notActivated,
     invalidInput, invalidLicense, slotsFull, platformMismatch,
-    unavailable, rateLimited, unauthorized, unconfirmed, invalidResponse
+    unavailable, rateLimited, unauthorized, unconfirmed, invalidResponse, cancelled
 };
 std::string_view code(Status status) noexcept;
+
+// Optional worker controls. The cancel flag is owned by the caller, must
+// outlive the call, and may be set by another thread. Cancellation is
+// best-effort and never proves that a remote operation did not commit.
+// Defaults preserve the standalone client's original behavior.
+struct RequestOptions {
+    const std::atomic_bool* cancel = nullptr;
+    long connectTimeoutMs = 10000;
+    long totalTimeoutMs = 90000;
+};
 
 struct Reply {
     Status status = Status::unconfirmed;
@@ -85,7 +96,8 @@ public:
     Reply request(Operation operation, Product product, const Machine& machine,
                   std::string_view licenseKey,
                   std::string_view basicUser = {},
-                  std::string_view basicPassword = {}) const;
+                  std::string_view basicPassword = {},
+                  const RequestOptions& options = {}) const;
 };
 
 // Receipt-only persistence. Reads are bounded and always verified by the caller.
@@ -115,7 +127,8 @@ public:
     LicensingSession(Product product, Machine machine, ReceiptStore store);
     std::optional<ReceiptInfo> offlineStatus() const;
     Outcome perform(Operation op, std::string_view licenseKey,
-                    std::string_view basicUser = {}, std::string_view basicPassword = {}) const;
+                    std::string_view basicUser = {}, std::string_view basicPassword = {},
+                    const RequestOptions& options = {}) const;
 private:
     Product product_;
     Machine machine_;
