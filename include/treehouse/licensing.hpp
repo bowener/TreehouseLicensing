@@ -9,10 +9,19 @@
 
 namespace treehouse::licensing {
 
-// Development-only protocol. This library deliberately cannot authorize retail products.
+// Exactly one protocol is compiled into each library. Production has a
+// separate pin, endpoint, machine-hash domain, key prefix and receipt directory.
+#ifdef THS_PRODUCTION_LICENSING
+inline constexpr std::string_view productionPublicKey =
+    "24cda1732fd68174b609f76fc9a7f18b6229707e90522e502c74e868ee990188";
+inline constexpr std::string_view receiptDomain = "THS-PRODUCTION-ACTIVATION-V1.";
+inline constexpr std::string_view activePublicKey = productionPublicKey;
+#else
 inline constexpr std::string_view sandboxPublicKey =
     "e95fdede8c10039d9bd3f3a9a5ad5ee2783fdabe59587264712b221d3ea4a7a3";
 inline constexpr std::string_view receiptDomain = "THS-SANDBOX-ACTIVATION-V1.";
+inline constexpr std::string_view activePublicKey = sandboxPublicKey;
+#endif
 
 enum class Platform { macos, windows };
 enum class Product { filther, granmaster, crammitMac, crammitWindows };
@@ -41,7 +50,11 @@ bool validMachine(const Machine& machine) noexcept;
 
 class ReceiptVerifier;
 class ReceiptStore;
+#ifdef THS_PRODUCTION_LICENSING
+class ProductionClient;
+#else
 class SandboxClient;
+#endif
 
 struct ReceiptInfo {
     std::int64_t licenseId = 0;
@@ -53,7 +66,12 @@ struct ReceiptInfo {
 // Custom pins are for local unit testing; production must have separate protocol and keys.
 class ReceiptVerifier final {
 public:
-    explicit ReceiptVerifier(std::string publicKeyHex = std::string(sandboxPublicKey));
+#if defined(THS_PRODUCTION_LICENSING) && !defined(THS_LICENSING_TEST_PIN)
+    ReceiptVerifier();
+#else
+    // Custom pins exist in sandbox and the isolated offline test target only.
+    explicit ReceiptVerifier(std::string publicKeyHex = std::string(activePublicKey));
+#endif
     std::optional<ReceiptInfo> verify(std::string_view receipt, Product product,
                                       const Machine& machine) const;
     const std::string& keyId() const noexcept { return keyId_; }
@@ -85,11 +103,20 @@ struct Reply {
     long httpStatus = 0;
     int activeSlots = -1;
     int activationLimit = -1;
-    std::string receipt; // populated only after verification by SandboxClient
+    std::string receipt; // populated only after cryptographic verification
 };
 
 // No credentials in the URL, logs, or files. Call from a background thread,
 // never from a real-time callback. One explicitly requested operation per call.
+#ifdef THS_PRODUCTION_LICENSING
+class ProductionClient final {
+public:
+    ProductionClient() = default;
+    Reply request(Operation operation, Product product, const Machine& machine,
+                  std::string_view licenseKey,
+                  const RequestOptions& options = {}) const;
+};
+#else
 class SandboxClient final {
 public:
     SandboxClient() = default;
@@ -99,6 +126,7 @@ public:
                   std::string_view basicPassword = {},
                   const RequestOptions& options = {}) const;
 };
+#endif
 
 // Receipt-only persistence. Reads are bounded and always verified by the caller.
 // Path is chosen by the host, not derived from untrusted input.
@@ -127,14 +155,20 @@ public:
     LicensingSession(Product product, Machine machine, ReceiptStore store);
     std::optional<ReceiptInfo> offlineStatus() const;
     Outcome perform(Operation op, std::string_view licenseKey,
+#ifndef THS_PRODUCTION_LICENSING
                     std::string_view basicUser = {}, std::string_view basicPassword = {},
+#endif
                     const RequestOptions& options = {}) const;
 private:
     Product product_;
     Machine machine_;
     ReceiptStore store_;
     ReceiptVerifier verifier_;
+#ifdef THS_PRODUCTION_LICENSING
+    ProductionClient client_;
+#else
     SandboxClient client_;
+#endif
 };
 
 } // namespace treehouse::licensing

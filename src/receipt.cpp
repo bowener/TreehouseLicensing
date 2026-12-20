@@ -34,8 +34,12 @@ bool compatible(Product p, Platform f) noexcept {
     if (f != Platform::macos && f != Platform::windows) return false;
     switch(p) {
         case Product::filther: case Product::granmaster: return true;
+        #ifdef THS_PRODUCTION_LICENSING
+        case Product::crammitMac: case Product::crammitWindows: return false;
+#else
         case Product::crammitMac: return f == Platform::macos;
         case Product::crammitWindows: return f == Platform::windows;
+#endif
     }
     return false;
 }
@@ -124,7 +128,11 @@ bool timestamp(std::string_view s) noexcept {
     return d<=days[m-1]+(m==2&&y%4==0&&(y%100!=0||y%400==0));
 }
 }
+#if defined(THS_PRODUCTION_LICENSING) && !defined(THS_LICENSING_TEST_PIN)
+ReceiptVerifier::ReceiptVerifier():publicKeyHex_(productionPublicKey) {
+#else
 ReceiptVerifier::ReceiptVerifier(std::string pin):publicKeyHex_(std::move(pin)) {
+#endif
     auto raw=detail::decodeHex(publicKeyHex_);
     keyId_=detail::sha256(std::string_view(reinterpret_cast<const char*>(raw.data()),raw.size()));
 }
@@ -154,15 +162,35 @@ std::optional<ReceiptInfo> ReceiptVerifier::verify(std::string_view receipt,Prod
             auto t=obj[f].type();
             return (t==Json::intValue||t==Json::uintValue)&&obj[f].isInt64()&&obj[f].asInt64()>0;
         };
+#ifdef THS_PRODUCTION_LICENSING
+        if(obj.size()!=10||!detail::stringEquals(obj,"type","ths-production-activation-v1")||
+           !detail::stringEquals(obj,"environment","production")||
+#else
         if(!detail::stringEquals(obj,"type","ths-sandbox-activation-v1")||
            !detail::stringEquals(obj,"environment","sandbox")||
+#endif
            !detail::stringEquals(obj,"key_id",keyId_)||
            !detail::stringEquals(obj,"product",code(p))||
            !detail::stringEquals(obj,"platform",code(m.platform))||
+#ifdef THS_PRODUCTION_LICENSING
+           !detail::stringEquals(obj,"machine_hash",detail::sha256("ths-production-machine-v1|"+m.fingerprint))||
+#else
            !detail::stringEquals(obj,"machine_hash",detail::sha256("ths-sandbox-machine-v1|"+m.fingerprint))||
+#endif
            !intPositive("license_id")||!intPositive("activation_id")||
            !obj["activated_at"].isString()||!detail::timestamp(obj["activated_at"].asString())||
            !obj.isMember("expires_at")||!obj["expires_at"].isNull())return std::nullopt;
+#ifdef THS_PRODUCTION_LICENSING
+        // Match PHP json_encode exactly (schema order, no whitespace, no
+        // alternative escapes or numeric spellings). Every string below
+        // has already been checked against a fixed ASCII value or format.
+        const auto canonical = std::string("{\"type\":\"ths-production-activation-v1\",\"environment\":\"production\",\"key_id\":\"")
+            + keyId_ + "\",\"license_id\":" + std::to_string(obj["license_id"].asInt64())
+            + ",\"product\":\"" + std::string(code(p)) + "\",\"activation_id\":" + std::to_string(obj["activation_id"].asInt64())
+            + ",\"machine_hash\":\"" + obj["machine_hash"].asString() + "\",\"platform\":\"" + std::string(code(m.platform))
+            + "\",\"activated_at\":\"" + obj["activated_at"].asString() + "\",\"expires_at\":null}";
+        if(canonical!=std::string_view(reinterpret_cast<const char*>(payload->data()),payload->size()))return std::nullopt;
+#endif
         return ReceiptInfo{obj["license_id"].asInt64(),obj["activation_id"].asInt64(),obj["activated_at"].asString()};
     } catch(...) {return std::nullopt;}
 }

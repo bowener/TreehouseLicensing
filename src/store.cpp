@@ -17,6 +17,11 @@
 
 namespace treehouse::licensing {
 namespace fs=std::filesystem;
+#ifdef THS_PRODUCTION_LICENSING
+static constexpr auto receiptFolder = "production-v1";
+#else
+static constexpr auto receiptFolder = "sandbox-v1";
+#endif
 namespace {
 bool privateDirectory(const fs::path& p,bool create) {
     std::error_code ec;
@@ -61,14 +66,14 @@ fs::path ReceiptStore::defaultDirectory() {
     if(FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&data))||!data)
         throw std::runtime_error("Cannot locate user application data");
     fs::path path(data);CoTaskMemFree(data);
-    return path/"Treehouse Studios"/"Licensing"/"sandbox-v1";
+    return path/"Treehouse Studios"/"Licensing"/receiptFolder;
 #else
     const char* home=std::getenv("HOME");
     if(!home||!*home||!fs::path(home).is_absolute())throw std::runtime_error("Cannot locate home directory");
 #ifdef __APPLE__
-    return fs::path(home)/"Library"/"Application Support"/"Treehouse Studios"/"Licensing"/"sandbox-v1";
+    return fs::path(home)/"Library"/"Application Support"/"Treehouse Studios"/"Licensing"/receiptFolder;
 #else
-    return fs::path(home)/".local"/"share"/"Treehouse Studios"/"Licensing"/"sandbox-v1";
+    return fs::path(home)/".local"/"share"/"Treehouse Studios"/"Licensing"/receiptFolder;
 #endif
 #endif
 }
@@ -166,10 +171,17 @@ std::optional<ReceiptInfo> LicensingSession::offlineStatus() const {
     auto raw=store_.load(product_,machine_);
     return raw?verifier_.verify(*raw,product_,machine_):std::nullopt;
 }
-Outcome LicensingSession::perform(Operation op,std::string_view license,std::string_view user,
-                                  std::string_view password,const RequestOptions& options) const {
+Outcome LicensingSession::perform(Operation op,std::string_view license,
+#ifndef THS_PRODUCTION_LICENSING
+                                  std::string_view user,std::string_view password,
+#endif
+                                  const RequestOptions& options) const {
     Outcome result;
+#ifdef THS_PRODUCTION_LICENSING
+    result.reply=client_.request(op,product_,machine_,license,options);
+#else
     result.reply=client_.request(op,product_,machine_,license,user,password,options);
+#endif
     if(op==Operation::activate&&result.reply.status==Status::active) {
         result.localStateUpdated=store_.save(product_,machine_,result.reply.receipt,verifier_);
     } else if(op==Operation::deactivate&&(result.reply.status==Status::released||result.reply.status==Status::notActivated)) {

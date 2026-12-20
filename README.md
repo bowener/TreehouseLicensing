@@ -1,8 +1,54 @@
-# TreehouseLicensing v0.2.1
+# TreehouseLicensing v0.3.0
 
-Standalone C++17 sandbox licensing client for Treehouse Studios.
-Works with Treehouse Software Manager **v0.8.2** on the DEVELOPMENT site.
-Not a production entitlement engine. Do not distribute with a retail plug-in.
+Standalone C++17 licensing client for Treehouse Studios. The default is the
+unchanged sandbox protocol for the DEVELOPMENT site. An explicit
+`THS_BUILD_PRODUCTION=ON` build adds the verified v0.8.8 **owner-only production
+pilot** protocol. It is not yet a public commercial distribution release.
+
+## v0.3.0: production pilot (compile-time separation)
+
+- Production pins Ed25519 public key
+  `24cda1732fd68174b609f76fc9a7f18b6229707e90522e502c74e868ee990188`.
+  The production verifier's public interface accepts no custom public pin.
+- Production endpoint: HTTPS live site, `/ths-production/v1/`. No development
+  Basic Auth parameters, sandbox key prefix, sandbox endpoint or sandbox pin
+  compiled into production source paths.
+- Production accepts only `THS-PROD-` keys, signed canonical production receipts,
+  Filther and Granmaster, and the server's pilot three-machine allowance.
+  The machine hash domain and `Licensing/production-v1` receipt directory
+  differ from sandbox; a VST3/AU pair uses one native machine identity and receipt.
+- Production `LicensingSession::perform(op, key, options)` never accepts
+  developer credentials. Offline verification remains independent of
+  online server status and never trusts preset or UI state.
+- Production default is OFF, and production and sandbox binaries are separate.
+  The sandbox CLI is deliberately not built in production mode.
+
+Test the production library natively on macOS:
+
+```sh
+cmake -S . -B build-production-tests -DCMAKE_BUILD_TYPE=Release \
+  -DTHS_BUILD_PRODUCTION=ON -DTHS_BUILD_CLI=OFF -DBUILD_TESTING=ON \
+  -DCMAKE_PREFIX_PATH="$(brew --prefix openssl@3);$(brew --prefix curl);$(brew --prefix jsoncpp)" \
+  -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
+  -DCURL_ROOT="$(brew --prefix curl)"
+cmake --build build-production-tests --parallel
+ctest --test-dir build-production-tests --output-on-failure
+```
+
+The protocol tests use an isolated executable built with an ephemeral key
+constructor. The actual library target does not include that constructor.
+The pinned-interface test links the actual production library. Neither test
+contacts the live server or writes to the installed licence directory.
+
+The existing sandbox tests continue to run in a separate build directory
+with `THS_BUILD_PRODUCTION=OFF`. Do not reuse the same CMake build directory
+for sandbox and production. The server pilot currently permits one owner
+licence per product. Before general multi-customer production release,
+verify release operations against the specific stored licence identity,
+finalize customer issuance/recovery, and audit signed dependencies and
+installer payloads. Permanent offline receipts do not become revocable
+when the server is switched off.
+
 
 ## v0.2.1: worker cancellation
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(TreehouseLicensing VERSION 0.2.1 LANGUAGES CXX)
+project(TreehouseLicensing VERSION 0.3.0 LANGUAGES CXX)
 
 # Separate repository, no VST/AU/AAX or WordPress dependencies.
 find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
@@ -17,8 +17,12 @@ else()
     message(FATAL_ERROR "No supported JsonCpp CMake target found")
 endif()
 
-add_library(TreehouseLicensing STATIC
-    src/receipt.cpp src/client.cpp src/store.cpp src/machine.cpp)
+option(THS_BUILD_PRODUCTION "Build exclusively for the v0.8.8 production pilot" OFF)
+set(THS_SOURCES src/receipt.cpp src/client.cpp src/store.cpp src/machine.cpp)
+add_library(TreehouseLicensing STATIC ${THS_SOURCES})
+if(THS_BUILD_PRODUCTION)
+    target_compile_definitions(TreehouseLicensing PUBLIC THS_PRODUCTION_LICENSING=1)
+endif()
 add_library(Treehouse::Licensing ALIAS TreehouseLicensing)
 target_compile_features(TreehouseLicensing PUBLIC cxx_std_17)
 set_target_properties(TreehouseLicensing PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
@@ -38,13 +42,35 @@ else()
 endif()
 
 option(THS_BUILD_CLI "Build standalone sandbox test client" ON)
+if(THS_BUILD_PRODUCTION AND THS_BUILD_CLI)
+    message(FATAL_ERROR "Production mode cannot build the sandbox CLI. Set THS_BUILD_CLI=OFF.")
+endif()
 if(THS_BUILD_CLI)
     add_executable(ths-licensing-cli tools/main.cpp)
     target_link_libraries(ths-licensing-cli PRIVATE Treehouse::Licensing)
 endif()
 
 include(CTest)
-if(BUILD_TESTING)
+if(BUILD_TESTING AND THS_BUILD_PRODUCTION)
+    # The test fixture compiles the identical protocol sources with an
+    # isolated ephemeral pin constructor. Never link this target to a plug-in.
+    add_executable(ths-production-tests tests/production-tests.cpp ${THS_SOURCES})
+    target_compile_features(ths-production-tests PRIVATE cxx_std_17)
+    target_compile_definitions(ths-production-tests PRIVATE
+        THS_PRODUCTION_LICENSING=1 THS_LICENSING_TEST_PIN=1)
+    target_include_directories(ths-production-tests PRIVATE src include)
+    target_link_libraries(ths-production-tests PRIVATE OpenSSL::Crypto CURL::libcurl ${THS_JSON})
+    if(WIN32)
+        target_link_libraries(ths-production-tests PRIVATE shell32 ole32 uuid)
+    elseif(APPLE)
+        target_link_libraries(ths-production-tests PRIVATE ${THS_IOKIT} ${THS_COREFOUNDATION})
+    endif()
+    add_test(NAME TreehouseProductionProtocol COMMAND ths-production-tests)
+    # Separately compile and test the actual pinned retail library interface.
+    add_executable(ths-production-pin-tests tests/production-pin-tests.cpp)
+    target_link_libraries(ths-production-pin-tests PRIVATE Treehouse::Licensing)
+    add_test(NAME TreehouseProductionPin COMMAND ths-production-pin-tests)
+elseif(BUILD_TESTING)
     add_executable(ths-licensing-tests tests/tests.cpp)
     target_include_directories(ths-licensing-tests PRIVATE src)
     target_link_libraries(ths-licensing-tests PRIVATE Treehouse::Licensing OpenSSL::Crypto ${THS_JSON})
