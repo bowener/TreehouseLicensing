@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(TreehouseLicensing VERSION 0.3.0 LANGUAGES CXX)
+project(TreehouseLicensing VERSION 0.3.1 LANGUAGES CXX)
 
 # Separate repository, no VST/AU/AAX or WordPress dependencies.
 find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)

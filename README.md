@@ -1,9 +1,24 @@
-# TreehouseLicensing v0.3.0
+# TreehouseLicensing v0.3.1 development candidate
 
 Standalone C++17 licensing client for Treehouse Studios. The default is the
 unchanged sandbox protocol for the DEVELOPMENT site. An explicit
 `THS_BUILD_PRODUCTION=ON` build adds the verified v0.8.8 **owner-only production
 pilot** protocol. It is not yet a public commercial distribution release.
+
+## v0.3.1 candidate: Crammit Mac production client
+
+- Adds the existing `crammit-mac` product code to production compatibility on
+  macOS only. `crammit-win` remains rejected in production on both platforms.
+- Uses the existing production endpoint, public pin, canonical receipt, machine
+  hash domain, three-machine limit, and per-product receipt storage. Sandbox
+  keys, receipts and credentials cannot authorize production.
+- Offline fixture tests cover product/platform/machine isolation, request and
+  response shape, cancellation and receipt storage separation. They make no
+  live calls and do not modify installed licence files.
+- This change **does not enable server access**, issue a production key, or
+  permit checkout. A separately gated server owner-pilot change must be
+  reviewed and tested first; multi-customer release identity handling and
+  legacy customer recovery remain outstanding.
 
 ## v0.3.0: production pilot (compile-time separation)
 
@@ -14,7 +29,8 @@ pilot** protocol. It is not yet a public commercial distribution release.
   Basic Auth parameters, sandbox key prefix, sandbox endpoint or sandbox pin
   compiled into production source paths.
 - Production accepts only `THS-PROD-` keys, signed canonical production receipts,
-  Filther and Granmaster, and the server's pilot three-machine allowance.
+  Filther and Granmaster (and client-side Crammit Mac compatibility in the
+  v0.3.1 candidate), and the server's pilot three-machine allowance.
   The machine hash domain and `Licensing/production-v1` receipt directory
   differ from sandbox; a VST3/AU pair uses one native machine identity and receipt.
 - Production `LicensingSession::perform(op, key, options)` never accepts

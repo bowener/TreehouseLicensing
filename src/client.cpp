@@ -198,7 +198,7 @@ Reply SandboxClient::request(Operation op,Product p,const Machine& m,std::string
             !headers.add("Cache-Control: no-store")||!headers.add("Expect:"))return reply;
 #ifdef THS_PRODUCTION_LICENSING
         const auto url=std::string("https://the-treehouse-studio.com/?rest_route=/ths-production/v1/")+std::string(code(op));
-        constexpr auto agent = "TreehouseLicensing-Production/0.3.0";
+        constexpr auto agent = "TreehouseLicensing-Production/0.3.1";
 #else
         const auto url=std::string("https://the-treehouse-studio.com/dev/?rest_route=/ths-sandbox/v1/")+std::string(code(op));
         constexpr auto agent = "TreehouseLicensing-Sandbox/0.2.1";

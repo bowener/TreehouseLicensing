@@ -60,7 +60,34 @@ int main(){
         check(!ReceiptVerifier().verify(receipt,Product::filther,f.machine),"fixture key accepted by live pin");
         check(!ReceiptVerifier(g.pub).verify(receipt,Product::filther,f.machine),"wrong signer");
         check(!v.verify(receipt,Product::granmaster,f.machine),"wrong product");
-        check(!v.verify(receipt,Product::crammitMac,f.machine),"unsupported product");
+        check(!v.verify(receipt,Product::crammitMac,f.machine),"Filther receipt must not activate Crammit");
+        check(compatible(Product::crammitMac,Platform::macos) &&
+              !compatible(Product::crammitMac,Platform::windows) &&
+              !compatible(Product::crammitWindows,Platform::macos) &&
+              !compatible(Product::crammitWindows,Platform::windows),"Crammit production platform boundary");
+        check(compatible(Product::filther,Platform::macos) && compatible(Product::filther,Platform::windows) &&
+              compatible(Product::granmaster,Platform::macos) && compatible(Product::granmaster,Platform::windows),
+              "existing production products changed");
+        const auto crammitPayload=replace(payload,"\"product\":\"filther\"","\"product\":\"crammit-mac\"");
+        const auto crammitReceipt=f.sign(crammitPayload);
+        auto crammitVerified=v.verify(crammitReceipt,Product::crammitMac,f.machine);
+        check(crammitVerified&&crammitVerified->licenseId==7&&crammitVerified->activationId==8,
+              "valid Crammit Mac production receipt");
+        check(!ReceiptVerifier().verify(crammitReceipt,Product::crammitMac,f.machine),"fixture key accepted by live pin");
+        check(!v.verify(crammitReceipt,Product::filther,f.machine) &&
+              !v.verify(crammitReceipt,Product::granmaster,f.machine),"Crammit receipt must not activate another product");
+        check(!v.verify(f.sign(crammitPayload,"THS-SANDBOX-ACTIVATION-V1."),Product::crammitMac,f.machine),
+              "Crammit sandbox receipt domain accepted");
+        auto wrongPlatform=f.machine;wrongPlatform.platform=Platform::windows;
+        auto wrongPlatformPayload=replace(crammitPayload,"\"platform\":\"macos\"","\"platform\":\"windows\"");
+        check(!v.verify(f.sign(wrongPlatformPayload),Product::crammitMac,wrongPlatform),
+              "signed Crammit Mac receipt cannot authorize Windows");
+        auto wrongProductPayload=replace(wrongPlatformPayload,"\"product\":\"crammit-mac\"","\"product\":\"crammit-win\"");
+        check(!v.verify(f.sign(wrongProductPayload),Product::crammitWindows,wrongPlatform),
+              "Crammit Windows remains disabled in production");
+        auto wrongMachine=f.machine;wrongMachine.fingerprint=std::string(64,'1');
+        check(!v.verify(crammitReceipt,Product::crammitMac,wrongMachine),"Crammit receipt accepted on wrong machine");
+        std::cout<<"PASS: Crammit Mac production receipt, product and platform isolation\n";
         auto other=f.machine;other.platform=Platform::windows;
         check(!v.verify(receipt,Product::filther,other),"wrong platform");
         other=f.machine;other.fingerprint=std::string(64,'1');
@@ -102,7 +129,18 @@ int main(){
                   (*obj)["license_key"].asString()==key,"exact request shape");
             for(auto prefix:{"THS-SBX-","THS-RH-","THS-RHC-"})
                 check(!detail::makeBody(op,Product::filther,f.machine,prefix+std::string(64,'a')),"nonproduction key");
-            check(!detail::makeBody(op,Product::crammitMac,f.machine,key),"unsupported product");
+            auto crammitBody=detail::makeBody(op,Product::crammitMac,f.machine,key);
+            check(crammitBody.has_value(),"Crammit Mac production request");
+            auto crammitObj=detail::parseObject(*crammitBody,4096);
+            check(crammitObj&&(*crammitObj)["product"].asString()=="crammit-mac"&&
+                  (*crammitObj)["platform"].asString()=="macos"&&
+                  (*crammitObj)["license_key"].asString()==key,"Crammit request product/platform");
+            for(auto prefix:{"THS-SBX-","THS-RH-","THS-RHC-"})
+                check(!detail::makeBody(op,Product::crammitMac,f.machine,prefix+std::string(64,'a')),
+                      "nonproduction key accepted for Crammit Mac");
+            check(!detail::makeBody(op,Product::crammitMac,wrongPlatform,key)&&
+                  !detail::makeBody(op,Product::crammitWindows,wrongPlatform,key)&&
+                  !detail::makeBody(op,Product::crammitWindows,f.machine,key),"Crammit production platform mismatch");
         }
         Json::Value response;
         response["environment"]="production";response["operation"]="activate";response["status"]="active";
@@ -111,6 +149,23 @@ int main(){
         Json::StreamWriterBuilder b;b["indentation"]="";
         auto parse=[&](Operation op,long http=200){return detail::parseReply(http,Json::writeString(b,response),op,Product::filther,f.machine,v);};
         check(parse(Operation::activate).receipt==receipt,"production response");
+        auto crammitResponse=response;
+        crammitResponse["product"]="crammit-mac";
+        crammitResponse["offline_receipt"]=crammitReceipt;
+        auto parseCrammit=[&](Operation op){return detail::parseReply(200,Json::writeString(b,crammitResponse),
+            op,Product::crammitMac,f.machine,v);};
+        check(parseCrammit(Operation::activate).receipt==crammitReceipt,"Crammit production activation response");
+        crammitResponse["offline_receipt"]=receipt;
+        check(parseCrammit(Operation::activate).status==Status::invalidResponse,"wrong product receipt in Crammit response");
+        crammitResponse["offline_receipt"]=crammitReceipt;crammitResponse["activation_limit"]=4;
+        check(parseCrammit(Operation::activate).status==Status::invalidResponse,"Crammit wrong activation limit");
+        crammitResponse["activation_limit"]=3;crammitResponse["environment"]="sandbox";
+        check(parseCrammit(Operation::activate).status==Status::invalidResponse,"Crammit sandbox response");
+        crammitResponse["environment"]="production";crammitResponse["operation"]="validate";
+        crammitResponse.removeMember("offline_receipt");
+        check(parseCrammit(Operation::validate).status==Status::active,"Crammit validation response");
+        crammitResponse["operation"]="deactivate";crammitResponse["status"]="released";crammitResponse["active_slots"]=0;
+        check(parseCrammit(Operation::deactivate).status==Status::released,"Crammit release response");
         response["environment"]="sandbox";check(parse(Operation::activate).status==Status::invalidResponse,"sandbox response");
         response["environment"]="production";response["sandbox"]=true;
         check(parse(Operation::activate).status==Status::invalidResponse,"mixed response");
@@ -130,14 +185,29 @@ int main(){
         check(ReceiptStore::defaultDirectory().filename()=="production-v1","production namespace");
         check(s.save(Product::filther,f.machine,receipt,v),"save verified fixture");
         check(s.load(Product::filther,f.machine)==receipt,"reload fixture");
+        check(s.save(Product::crammitMac,f.machine,crammitReceipt,v),"save verified Crammit fixture");
+        check(s.path(Product::crammitMac,f.machine)!=s.path(Product::filther,f.machine) &&
+              s.load(Product::crammitMac,f.machine)==crammitReceipt &&
+              s.load(Product::filther,f.machine)==receipt,"separate production receipt per product");
+        check(!s.save(Product::crammitMac,f.machine,receipt,v)&&
+              s.load(Product::crammitMac,f.machine)==crammitReceipt,"wrong product receipt must not overwrite Crammit");
         check(!s.save(Product::filther,f.machine,"bad",v)&&s.load(Product::filther,f.machine)==receipt,"invalid overwrite");
-        ReceiptStore dev(t.path/"sandbox-v1");check(!dev.load(Product::filther,f.machine),"shared sandbox path");
+        ReceiptStore dev(t.path/"sandbox-v1");
+        check(!dev.load(Product::filther,f.machine)&&!dev.load(Product::crammitMac,f.machine),"shared sandbox path");
         std::atomic_bool cancel{true};LicensingSession session(Product::filther,f.machine,s);
         for(auto op:{Operation::activate,Operation::validate,Operation::deactivate}){
             auto result=session.perform(op,key,RequestOptions{&cancel,5000,15000});
             check(result.reply.status==Status::cancelled&&!result.localStateUpdated&&s.load(Product::filther,f.machine)==receipt,"cancelled request");
         }
-        check(!session.offlineStatus(),"fixture must not authorize live session");
+        LicensingSession crammitSession(Product::crammitMac,f.machine,s);
+        for(auto op:{Operation::activate,Operation::validate,Operation::deactivate}){
+            auto result=crammitSession.perform(op,key,RequestOptions{&cancel,5000,15000});
+            check(result.reply.status==Status::cancelled&&!result.localStateUpdated&&
+                  s.load(Product::crammitMac,f.machine)==crammitReceipt,"cancelled Crammit request");
+        }
+        check(!session.offlineStatus()&&!crammitSession.offlineStatus(),"fixture must not authorize live session");
+        check(s.remove(Product::crammitMac,f.machine)&&!s.load(Product::crammitMac,f.machine)&&
+              s.load(Product::filther,f.machine)==receipt,"Crammit removal must not affect Filther");
         check(s.remove(Product::filther,f.machine)&&!s.load(Product::filther,f.machine),"remove");
         std::cout<<"PASS: production-only receipt storage and cancellation; no network used\n";
         return 0;

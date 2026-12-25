@@ -14,8 +14,14 @@ int main(){
     if(ReceiptVerifier().keyId()!="e82bc5bc4ae1974b4a839771063dd9a14017cf4ab10a5b1242e2dc78007a09bb" ||
        ReceiptStore::defaultDirectory().filename()!="production-v1" ||
        receiptDomain!="THS-PRODUCTION-ACTIVATION-V1.") return 1;
+    if(!compatible(Product::crammitMac,Platform::macos)||
+       compatible(Product::crammitMac,Platform::windows)||
+       compatible(Product::crammitWindows,Platform::macos)||
+       compatible(Product::crammitWindows,Platform::windows)) return 1;
     auto m=testMachine(Platform::macos,"Pin test");
     const auto r=ProductionClient().request(Operation::activate,Product::filther,m,"THS-SBX-"+std::string(64,'0'));
     if(r.status!=Status::invalidInput||r.httpStatus!=0||!r.receipt.empty())return 1;
-    std::cout<<"PASS: shipping interface locked to verified production key and domain\n";
+    const auto crammit=ProductionClient().request(Operation::activate,Product::crammitMac,m,"THS-SBX-"+std::string(64,'0'));
+    if(crammit.status!=Status::invalidInput||crammit.httpStatus!=0||!crammit.receipt.empty())return 1;
+    std::cout<<"PASS: shipping interface locked to verified production key and domain; Crammit Mac only\n";
 }

@@ -34,10 +34,11 @@ bool compatible(Product p, Platform f) noexcept {
     if (f != Platform::macos && f != Platform::windows) return false;
     switch(p) {
         case Product::filther: case Product::granmaster: return true;
-        #ifdef THS_PRODUCTION_LICENSING
-        case Product::crammitMac: case Product::crammitWindows: return false;
-#else
         case Product::crammitMac: return f == Platform::macos;
+#ifdef THS_PRODUCTION_LICENSING
+        // The production Crammit Windows application is not enabled yet.
+        case Product::crammitWindows: return false;
+#else
         case Product::crammitWindows: return f == Platform::windows;
 #endif
     }
