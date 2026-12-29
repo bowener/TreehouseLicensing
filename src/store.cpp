@@ -119,8 +119,16 @@ std::optional<std::string> ReceiptStore::load(Product p,const Machine& m) const 
 bool ReceiptStore::save(Product p,const Machine& m,std::string_view receipt,const ReceiptVerifier& verifier) const {
     try {
         if(!verifier.verify(receipt,p,m)||!privateDirectory(directory_,true))return false;
-        auto f=path(p,m),temp=f;
+        auto f=path(p,m);
+#ifdef _WIN32
+        // Same-directory atomic write, but avoid appending a random suffix to
+        // the already long product/platform/fingerprint receipt filename.
+        // A short unique sibling name leaves headroom under MAX_PATH.
+        auto temp=directory_/tempSuffix();
+#else
+        auto temp=f;
         temp+=tempSuffix();
+#endif
 #ifdef _WIN32
         HANDLE h=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
         if(h==INVALID_HANDLE_VALUE)return false;

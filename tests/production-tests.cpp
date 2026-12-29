@@ -231,8 +231,9 @@ int main(){
         check(!s.save(Product::crammitMac,f.machine,receipt,v)&&
               s.load(Product::crammitMac,f.machine)==crammitReceipt,"wrong product receipt must not overwrite Crammit");
         check(!s.save(Product::filther,f.machine,"bad",v)&&s.load(Product::filther,f.machine)==receipt,"invalid overwrite");
-        check(s.save(Product::crammitWindows,windowsMachine,windowsReceipt,v)&&
-              s.load(Product::crammitWindows,windowsMachine)==windowsReceipt &&
+        check(s.save(Product::crammitWindows,windowsMachine,windowsReceipt,v),"save verified Windows fixture");
+        check(s.load(Product::crammitWindows,windowsMachine)==windowsReceipt,"reload Windows fixture");
+        check(s.path(Product::crammitWindows,windowsMachine)!=s.path(Product::crammitMac,f.machine)&&
               s.load(Product::crammitMac,f.machine)==crammitReceipt,"separate Windows and Mac receipts");
         check(!s.save(Product::crammitWindows,windowsMachine,crammitReceipt,v)&&
               s.load(Product::crammitWindows,windowsMachine)==windowsReceipt,"Mac receipt must not overwrite Windows");
