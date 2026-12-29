@@ -64,7 +64,7 @@ int main(){
         check(compatible(Product::crammitMac,Platform::macos) &&
               !compatible(Product::crammitMac,Platform::windows) &&
               !compatible(Product::crammitWindows,Platform::macos) &&
-              !compatible(Product::crammitWindows,Platform::windows),"Crammit production platform boundary");
+              compatible(Product::crammitWindows,Platform::windows),"Crammit production platform boundary");
         check(compatible(Product::filther,Platform::macos) && compatible(Product::filther,Platform::windows) &&
               compatible(Product::granmaster,Platform::macos) && compatible(Product::granmaster,Platform::windows),
               "existing production products changed");
@@ -82,12 +82,26 @@ int main(){
         auto wrongPlatformPayload=replace(crammitPayload,"\"platform\":\"macos\"","\"platform\":\"windows\"");
         check(!v.verify(f.sign(wrongPlatformPayload),Product::crammitMac,wrongPlatform),
               "signed Crammit Mac receipt cannot authorize Windows");
-        auto wrongProductPayload=replace(wrongPlatformPayload,"\"product\":\"crammit-mac\"","\"product\":\"crammit-win\"");
-        check(!v.verify(f.sign(wrongProductPayload),Product::crammitWindows,wrongPlatform),
-              "Crammit Windows remains disabled in production");
+        const auto windowsMachine=testMachine(Platform::windows,"Production Windows fixture");
+        auto windowsPayload=replace(wrongPlatformPayload,"\"product\":\"crammit-mac\"","\"product\":\"crammit-win\"");
+        windowsPayload=replace(windowsPayload,detail::sha256("ths-production-machine-v1|"+f.machine.fingerprint),
+            detail::sha256("ths-production-machine-v1|"+windowsMachine.fingerprint));
+        const auto windowsReceipt=f.sign(windowsPayload);
+        const auto windowsVerified=v.verify(windowsReceipt,Product::crammitWindows,windowsMachine);
+        check(windowsVerified&&windowsVerified->licenseId==7&&windowsVerified->activationId==8,
+              "valid Crammit Windows production receipt");
+        check(!ReceiptVerifier().verify(windowsReceipt,Product::crammitWindows,windowsMachine),"fixture key accepted by live pin");
+        check(!v.verify(windowsReceipt,Product::crammitMac,f.machine)&&
+              !v.verify(crammitReceipt,Product::crammitWindows,windowsMachine)&&
+              !v.verify(windowsReceipt,Product::filther,windowsMachine)&&
+              !v.verify(windowsReceipt,Product::granmaster,windowsMachine)&&
+              !v.verify(windowsReceipt,Product::crammitWindows,wrongPlatform),
+              "Windows receipt product, platform and machine isolation");
+        check(!v.verify(f.sign(windowsPayload,"THS-SANDBOX-ACTIVATION-V1."),Product::crammitWindows,windowsMachine),
+              "Windows sandbox receipt domain accepted");
         auto wrongMachine=f.machine;wrongMachine.fingerprint=std::string(64,'1');
         check(!v.verify(crammitReceipt,Product::crammitMac,wrongMachine),"Crammit receipt accepted on wrong machine");
-        std::cout<<"PASS: Crammit Mac production receipt, product and platform isolation\n";
+        std::cout<<"PASS: Crammit Mac and Windows production receipts, product and platform isolation\n";
         auto other=f.machine;other.platform=Platform::windows;
         check(!v.verify(receipt,Product::filther,other),"wrong platform");
         other=f.machine;other.fingerprint=std::string(64,'1');
@@ -139,8 +153,16 @@ int main(){
                 check(!detail::makeBody(op,Product::crammitMac,f.machine,prefix+std::string(64,'a')),
                       "nonproduction key accepted for Crammit Mac");
             check(!detail::makeBody(op,Product::crammitMac,wrongPlatform,key)&&
-                  !detail::makeBody(op,Product::crammitWindows,wrongPlatform,key)&&
                   !detail::makeBody(op,Product::crammitWindows,f.machine,key),"Crammit production platform mismatch");
+            auto windowsBody=detail::makeBody(op,Product::crammitWindows,windowsMachine,key);
+            check(windowsBody.has_value(),"Windows production request");
+            auto windowsObj=detail::parseObject(*windowsBody,4096);
+            check(windowsObj&&(*windowsObj)["product"].asString()=="crammit-win"&&
+                  (*windowsObj)["platform"].asString()=="windows"&&
+                  (*windowsObj)["license_key"].asString()==key,"Windows request product/platform");
+            for(auto prefix:{"THS-SBX-","THS-RH-","THS-RHC-"})
+                check(!detail::makeBody(op,Product::crammitWindows,windowsMachine,prefix+std::string(64,'a')),
+                      "nonproduction key accepted for Crammit Windows");
         }
         Json::Value response;
         response["environment"]="production";response["operation"]="activate";response["status"]="active";
@@ -166,6 +188,23 @@ int main(){
         check(parseCrammit(Operation::validate).status==Status::active,"Crammit validation response");
         crammitResponse["operation"]="deactivate";crammitResponse["status"]="released";crammitResponse["active_slots"]=0;
         check(parseCrammit(Operation::deactivate).status==Status::released,"Crammit release response");
+        auto windowsResponse=response;
+        windowsResponse["product"]="crammit-win";
+        windowsResponse["offline_receipt"]=windowsReceipt;
+        auto parseWindows=[&](Operation op){return detail::parseReply(200,Json::writeString(b,windowsResponse),
+            op,Product::crammitWindows,windowsMachine,v);};
+        check(parseWindows(Operation::activate).receipt==windowsReceipt,"Windows production activation response");
+        windowsResponse["offline_receipt"]=crammitReceipt;
+        check(parseWindows(Operation::activate).status==Status::invalidResponse,"Mac receipt in Windows response");
+        windowsResponse["offline_receipt"]=windowsReceipt;windowsResponse["activation_limit"]=4;
+        check(parseWindows(Operation::activate).status==Status::invalidResponse,"Windows wrong activation limit");
+        windowsResponse["activation_limit"]=3;windowsResponse["environment"]="sandbox";
+        check(parseWindows(Operation::activate).status==Status::invalidResponse,"Windows sandbox response");
+        windowsResponse["environment"]="production";windowsResponse["operation"]="validate";
+        windowsResponse.removeMember("offline_receipt");
+        check(parseWindows(Operation::validate).status==Status::active,"Windows validation response");
+        windowsResponse["operation"]="deactivate";windowsResponse["status"]="released";windowsResponse["active_slots"]=0;
+        check(parseWindows(Operation::deactivate).status==Status::released,"Windows release response");
         response["environment"]="sandbox";check(parse(Operation::activate).status==Status::invalidResponse,"sandbox response");
         response["environment"]="production";response["sandbox"]=true;
         check(parse(Operation::activate).status==Status::invalidResponse,"mixed response");
@@ -192,7 +231,13 @@ int main(){
         check(!s.save(Product::crammitMac,f.machine,receipt,v)&&
               s.load(Product::crammitMac,f.machine)==crammitReceipt,"wrong product receipt must not overwrite Crammit");
         check(!s.save(Product::filther,f.machine,"bad",v)&&s.load(Product::filther,f.machine)==receipt,"invalid overwrite");
+        check(s.save(Product::crammitWindows,windowsMachine,windowsReceipt,v)&&
+              s.load(Product::crammitWindows,windowsMachine)==windowsReceipt &&
+              s.load(Product::crammitMac,f.machine)==crammitReceipt,"separate Windows and Mac receipts");
+        check(!s.save(Product::crammitWindows,windowsMachine,crammitReceipt,v)&&
+              s.load(Product::crammitWindows,windowsMachine)==windowsReceipt,"Mac receipt must not overwrite Windows");
         ReceiptStore dev(t.path/"sandbox-v1");
+        check(!dev.load(Product::crammitWindows,windowsMachine),"Windows sandbox namespace");
         check(!dev.load(Product::filther,f.machine)&&!dev.load(Product::crammitMac,f.machine),"shared sandbox path");
         std::atomic_bool cancel{true};LicensingSession session(Product::filther,f.machine,s);
         for(auto op:{Operation::activate,Operation::validate,Operation::deactivate}){
@@ -205,7 +250,16 @@ int main(){
             check(result.reply.status==Status::cancelled&&!result.localStateUpdated&&
                   s.load(Product::crammitMac,f.machine)==crammitReceipt,"cancelled Crammit request");
         }
-        check(!session.offlineStatus()&&!crammitSession.offlineStatus(),"fixture must not authorize live session");
+        LicensingSession windowsSession(Product::crammitWindows,windowsMachine,s);
+        for(auto op:{Operation::activate,Operation::validate,Operation::deactivate}){
+            auto result=windowsSession.perform(op,key,RequestOptions{&cancel,5000,15000});
+            check(result.reply.status==Status::cancelled&&!result.localStateUpdated&&
+                  s.load(Product::crammitWindows,windowsMachine)==windowsReceipt,"cancelled Windows request");
+        }
+        check(!session.offlineStatus()&&!crammitSession.offlineStatus()&&!windowsSession.offlineStatus(),
+              "fixture must not authorize live session");
+        check(s.remove(Product::crammitWindows,windowsMachine)&&!s.load(Product::crammitWindows,windowsMachine)&&
+              s.load(Product::crammitMac,f.machine)==crammitReceipt,"Windows removal must not affect Mac");
         check(s.remove(Product::crammitMac,f.machine)&&!s.load(Product::crammitMac,f.machine)&&
               s.load(Product::filther,f.machine)==receipt,"Crammit removal must not affect Filther");
         check(s.remove(Product::filther,f.machine)&&!s.load(Product::filther,f.machine),"remove");

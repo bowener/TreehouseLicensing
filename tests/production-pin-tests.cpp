@@ -17,11 +17,14 @@ int main(){
     if(!compatible(Product::crammitMac,Platform::macos)||
        compatible(Product::crammitMac,Platform::windows)||
        compatible(Product::crammitWindows,Platform::macos)||
-       compatible(Product::crammitWindows,Platform::windows)) return 1;
+       !compatible(Product::crammitWindows,Platform::windows)) return 1;
     auto m=testMachine(Platform::macos,"Pin test");
     const auto r=ProductionClient().request(Operation::activate,Product::filther,m,"THS-SBX-"+std::string(64,'0'));
     if(r.status!=Status::invalidInput||r.httpStatus!=0||!r.receipt.empty())return 1;
     const auto crammit=ProductionClient().request(Operation::activate,Product::crammitMac,m,"THS-SBX-"+std::string(64,'0'));
     if(crammit.status!=Status::invalidInput||crammit.httpStatus!=0||!crammit.receipt.empty())return 1;
-    std::cout<<"PASS: shipping interface locked to verified production key and domain; Crammit Mac only\n";
+    auto w=testMachine(Platform::windows,"Windows pin test");
+    const auto win=ProductionClient().request(Operation::activate,Product::crammitWindows,w,"THS-SBX-"+std::string(64,'0'));
+    if(win.status!=Status::invalidInput||win.httpStatus!=0||!win.receipt.empty())return 1;
+    std::cout<<"PASS: shipping interface locked to verified production key and domain; separate Crammit Mac and Windows products\n";
 }
